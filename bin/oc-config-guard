@@ -1,0 +1,257 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# OC Config Guard — OpenClaw config validation tool
+# https://github.com/dahifi/oc-config-guard
+
+VERSION="0.1.0"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+LIB_DIR="${SCRIPT_DIR}/../lib"
+
+# Default config path
+DEFAULT_CONFIG="${OC_CONFIG_PATH:-${HOME}/.openclaw/openclaw.json}"
+JSON_OUTPUT=false
+FORCE=false
+
+# Source libraries
+source "${LIB_DIR}/validate.sh"
+source "${LIB_DIR}/discord.sh"
+source "${LIB_DIR}/snapshot.sh"
+source "${LIB_DIR}/diff.sh"
+
+usage() {
+  cat >&2 <<EOF
+OC Config Guard v${VERSION} — OpenClaw config validation tool
+
+Usage:
+  oc-config-guard <command> [options]
+
+Commands:
+  check [config-path]          Validate config against schema and live Discord
+  diff <old.json> <new.json>   Show what changed between two configs
+  apply <new.json>             Validate + apply with confirmation
+  snapshot [config-path]       Save current config snapshot
+  history                      List config snapshots
+  rollback <snapshot-id>       Restore a config snapshot
+
+Options:
+  --json          Output JSON to stdout instead of human-readable
+  --force         Override safety checks (e.g., >3 channel removals)
+  --config PATH   Path to config file (default: ~/.openclaw/openclaw.json)
+  --help          Show this help
+  --version       Show version
+
+Environment:
+  DISCORD_BOT_TOKEN   Discord bot token for channel validation
+  OC_CONFIG_PATH      Default config file path
+  OC_SNAPSHOT_DIR     Snapshot directory (default: ~/.openclaw/config-snapshots)
+
+Examples:
+  oc-config-guard check
+  oc-config-guard check /path/to/openclaw.json
+  oc-config-guard diff old.json new.json --json
+  oc-config-guard snapshot --config /path/to/openclaw.json
+  oc-config-guard rollback 2026-02-13T18-30-00Z
+EOF
+}
+
+# Check dependencies
+check_deps() {
+  local missing=()
+  command -v jq &>/dev/null || missing+=("jq")
+  command -v curl &>/dev/null || missing+=("curl")
+  if [[ ${#missing[@]} -gt 0 ]]; then
+    echo "ERROR: Missing required dependencies: ${missing[*]}" >&2
+    echo "Install with: brew install ${missing[*]}" >&2
+    exit 1
+  fi
+}
+
+# Parse global flags
+parse_flags() {
+  local args=()
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --json)    JSON_OUTPUT=true; shift ;;
+      --force)   FORCE=true; shift ;;
+      --config)  DEFAULT_CONFIG="$2"; shift 2 ;;
+      --help|-h) usage; exit 0 ;;
+      --version) echo "oc-config-guard v${VERSION}"; exit 0 ;;
+      *)         args+=("$1"); shift ;;
+    esac
+  done
+  ARGS=("${args[@]}")
+}
+
+# Commands
+cmd_check() {
+  local config_file="${1:-$DEFAULT_CONFIG}"
+
+  if [[ ! -f "$config_file" ]]; then
+    echo "ERROR: Config file not found: ${config_file}" >&2
+    exit 1
+  fi
+
+  # Validate JSON
+  if ! jq empty "$config_file" 2>/dev/null; then
+    echo "ERROR: Invalid JSON: ${config_file}" >&2
+    exit 1
+  fi
+
+  echo "=== OC Config Guard — Validation Report ===" >&2
+
+  reset_counters
+  validate_schema "$config_file"
+  validate_channels "$config_file"
+  validate_agents "$config_file"
+  validate_permissions "$config_file"
+  validate_secrets "$config_file"
+  print_summary
+
+  if [[ "$JSON_OUTPUT" == "true" ]]; then
+    get_json_results
+  fi
+
+  # Exit code: 1 if errors, 0 otherwise
+  [[ "$ERROR_COUNT" -eq 0 ]]
+}
+
+cmd_diff() {
+  if [[ ${#ARGS[@]} -lt 2 ]]; then
+    echo "ERROR: diff requires two config files" >&2
+    echo "Usage: oc-config-guard diff <old.json> <new.json>" >&2
+    exit 1
+  fi
+
+  local result
+  result=$(diff_configs "${ARGS[0]}" "${ARGS[1]}" "$FORCE") || {
+    local rc=$?
+    if [[ "$JSON_OUTPUT" == "true" ]]; then
+      echo "$result"
+    fi
+    exit $rc
+  }
+
+  if [[ "$JSON_OUTPUT" == "true" ]]; then
+    echo "$result"
+  fi
+}
+
+cmd_apply() {
+  if [[ ${#ARGS[@]} -lt 1 ]]; then
+    echo "ERROR: apply requires a config file" >&2
+    echo "Usage: oc-config-guard apply <new.json>" >&2
+    exit 1
+  fi
+
+  local new_config="${ARGS[0]}"
+  local target_config="$DEFAULT_CONFIG"
+
+  if [[ ! -f "$new_config" ]]; then
+    echo "ERROR: Config file not found: ${new_config}" >&2
+    exit 1
+  fi
+
+  # Validate first
+  echo "Validating new config..." >&2
+  if ! cmd_check "$new_config"; then
+    echo "" >&2
+    echo "🔴 Validation failed — aborting apply" >&2
+    exit 1
+  fi
+
+  # Diff if target exists
+  if [[ -f "$target_config" ]]; then
+    echo "" >&2
+    echo "Comparing with current config..." >&2
+    diff_configs "$target_config" "$new_config" "$FORCE" >/dev/null || {
+      local rc=$?
+      if [[ $rc -eq 2 || $rc -eq 3 ]]; then
+        echo "🔴 Safety check failed — aborting apply" >&2
+        exit $rc
+      fi
+    }
+
+    # Snapshot current config
+    local snap_id
+    snap_id=$(create_snapshot "$target_config" "pre-apply backup")
+    echo "" >&2
+    echo "Snapshot saved: ${snap_id}" >&2
+  fi
+
+  # Confirm
+  echo "" >&2
+  read -rp "Apply new config to ${target_config}? [y/N] " confirm
+  if [[ "$confirm" != "y" && "$confirm" != "Y" ]]; then
+    echo "Aborted." >&2
+    exit 0
+  fi
+
+  cp "$new_config" "$target_config"
+  chmod 600 "$target_config"
+  echo "✅ Config applied successfully." >&2
+}
+
+cmd_snapshot() {
+  local config_file="${ARGS[0]:-$DEFAULT_CONFIG}"
+
+  if [[ ! -f "$config_file" ]]; then
+    echo "ERROR: Config file not found: ${config_file}" >&2
+    exit 1
+  fi
+
+  local snap_id
+  snap_id=$(create_snapshot "$config_file" "manual snapshot")
+  echo "Snapshot saved: ${snap_id}" >&2
+
+  if [[ "$JSON_OUTPUT" == "true" ]]; then
+    echo "{\"snapshot_id\": \"${snap_id}\"}"
+  fi
+}
+
+cmd_history() {
+  local result
+  result=$(list_snapshots)
+
+  if [[ "$JSON_OUTPUT" == "true" && -n "$result" ]]; then
+    echo "$result"
+  fi
+}
+
+cmd_rollback() {
+  if [[ ${#ARGS[@]} -lt 1 ]]; then
+    echo "ERROR: rollback requires a snapshot ID" >&2
+    echo "Usage: oc-config-guard rollback <snapshot-id>" >&2
+    exit 1
+  fi
+
+  local target_config="$DEFAULT_CONFIG"
+  rollback_snapshot "${ARGS[0]}" "$target_config"
+  echo "✅ Rollback complete." >&2
+}
+
+# Main
+check_deps
+parse_flags "$@"
+
+if [[ ${#ARGS[@]} -eq 0 ]]; then
+  usage
+  exit 1
+fi
+
+COMMAND="${ARGS[0]}"
+ARGS=("${ARGS[@]:1}")
+
+case "$COMMAND" in
+  check)    cmd_check "${ARGS[0]:-}" ;;
+  diff)     cmd_diff ;;
+  apply)    cmd_apply ;;
+  snapshot) cmd_snapshot ;;
+  history)  cmd_history ;;
+  rollback) cmd_rollback ;;
+  *)
+    echo "ERROR: Unknown command: ${COMMAND}" >&2
+    usage
+    exit 1
+    ;;
+esac

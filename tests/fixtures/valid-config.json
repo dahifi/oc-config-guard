@@ -1,0 +1,38 @@
+{
+  "agents": {
+    "defaults": {
+      "model": {
+        "primary": "anthropic/claude-sonnet-4-20250514"
+      }
+    },
+    "list": [
+      {
+        "id": "main",
+        "name": "Zephyr",
+        "description": "Primary assistant"
+      }
+    ]
+  },
+  "auth": {
+    "profiles": {
+      "anthropic": {
+        "provider": "anthropic",
+        "mode": "token"
+      }
+    }
+  },
+  "channels": {
+    "discord": {
+      "guilds": {
+        "1184192463284469880": {
+          "channels": {
+            "1184192463766831158": {
+              "allow": true,
+              "agentId": "main"
+            }
+          }
+        }
+      }
+    }
+  }
+}

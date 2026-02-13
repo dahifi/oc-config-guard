@@ -1,0 +1,38 @@
+{
+  "deprecated_keys": [
+    {
+      "path": "meta.version",
+      "message": "meta.version is not recognized by OpenClaw",
+      "severity": "error"
+    },
+    {
+      "path": "models.default",
+      "message": "Use agents.defaults.model.primary instead of models.default",
+      "fix": "Move to agents.defaults.model.primary",
+      "severity": "error"
+    },
+    {
+      "path": "agents.main",
+      "message": "Use agents.list[] instead of agents.main",
+      "fix": "Move agent definition to agents.list[] array",
+      "severity": "error"
+    },
+    {
+      "path": "channels.discord.requireMention",
+      "message": "channels.discord.requireMention is not a valid key",
+      "severity": "error"
+    },
+    {
+      "path": "channels.discord.allowlist",
+      "message": "Use guilds.<id>.channels.<id>.allow instead of channels.discord.allowlist",
+      "fix": "Move to channels.discord.guilds.<guildId>.channels.<channelId>.allow: true",
+      "severity": "error"
+    }
+  ],
+  "auth_profile_bad_keys": ["token", "apiKey", "api_key", "secret"],
+  "auth_profile_bad_types": {
+    "path": "auth.profiles.*.type",
+    "message": "auth.profiles.*.type belongs in auth-profiles.json, not main config",
+    "severity": "warning"
+  }
+}

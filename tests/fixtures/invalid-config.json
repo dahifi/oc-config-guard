@@ -1,0 +1,49 @@
+{
+  "meta": {
+    "version": "1.0.0"
+  },
+  "models": {
+    "default": "gpt-4"
+  },
+  "agents": {
+    "main": {
+      "name": "BadAgent"
+    },
+    "list": [
+      {
+        "id": "main",
+        "name": "Zephyr"
+      }
+    ]
+  },
+  "auth": {
+    "profiles": {
+      "anthropic": {
+        "provider": "anthropic",
+        "mode": "api_key",
+        "type": "bearer",
+        "token": "sk-ant-FAKE-TOKEN-DO-NOT-USE"
+      }
+    }
+  },
+  "channels": {
+    "discord": {
+      "requireMention": true,
+      "allowlist": ["1184192463766831158"],
+      "guilds": {
+        "1184192463284469880": {
+          "channels": {
+            "1184192463766831158": {
+              "allow": true,
+              "agentId": "main"
+            },
+            "1469885568719786209": {
+              "allow": true,
+              "agentId": "ghost-agent"
+            }
+          }
+        }
+      }
+    }
+  }
+}
